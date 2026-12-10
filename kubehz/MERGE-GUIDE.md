@@ -55,6 +55,41 @@ cd benchmarks && ./setup.sh && ./verify-patches.sh   # re-measures every claim i
 git push origin '<tag>^{commit}:refs/heads/upstream-master'
 ```
 
+### The weekly sync job
+
+`.github/workflows/kubehz-upstream-sync.yml` runs each Tuesday at 05:41
+UTC, and by hand (an explicit tag, and a dry run). It does steps 1 to 5
+above when they need no person, and step 6 after a sync PR landed:
+
+- `kubehz/sync-upstream.sh <tag>` makes `sync/<tag>` from `main` and merges
+  the newest upstream release tag. After a merge with no conflict, it
+  checks that the `KUBEHZ-PATCH` markers and the files of the fork
+  (`kubehz/`, `benchmarks/`, each `kubehz_*` file) are the same as on
+  `main`. Then `kubehz/run-unit-steps.sh` runs the `run:` steps of the
+  `unit-tests` job of `unit.yml` on the merged tree, against PostgreSQL 18.
+  You can run the same script on a workstation; set `KINE_TEST_PGSQL_DSN`
+  first.
+- When all of that passes, the job pushes `sync/<tag>` and opens a PR into
+  `main`. The PR waits for a person: do steps 3 to 5 on it (read the
+  upstream changes around each marker, run `benchmarks/verify-patches.sh`,
+  add the CHANGELOG entry and the new "Current base" here, merge as a merge
+  commit).
+- When `main` has a newer upstream tag than `upstream-master`, the job
+  moves `upstream-master` to it (a fast-forward, never a force push).
+- A conflict, a failed check or test, a refused push or PR, a sync PR that
+  is open for 14 days or more, and a failed step: an issue with the label
+  `ci-red:upstream-sync`, and a failed run on `main`. The kubehz ops agent
+  watches both. While issues are off on this repository, the failed run is
+  the only signal, and the job summary has the report.
+
+The job uses the secret `UPSTREAM_SYNC_TOKEN` when it is set, else
+`GITHUB_TOKEN`. GITHUB_TOKEN cannot push upstream commits that change
+`.github/workflows`, cannot open a PR while "Allow GitHub Actions to create
+and approve pull requests" is off, and a PR that it opens starts no
+workflow. The job then opens an issue with the step to do by hand.
+`kubehz/upstream-sync_test.sh` tests the job against a fake origin, a fake
+upstream and a stub of the API.
+
 Dependabot branches on `origin` (`dependabot/...`) come from upstream's
 `.github/dependabot.yml` and track upstream's dependencies. Close them
 unmerged: upstream owns those bumps and they arrive with the next sync.
