@@ -10,6 +10,7 @@ benchmark suite that justifies them.
 | [MERGE-GUIDE.md](MERGE-GUIDE.md) | **read before resolving any conflict.** How to sync with a new upstream release, what each patch must preserve, and when to drop one. |
 | [CHANGELOG.md](CHANGELOG.md) | every patch, the measurement behind it, and the command that re-checks it. Also what was measured and deliberately *not* patched. |
 | [../benchmarks/](../benchmarks/) | the suite. `./setup.sh && ./verify-patches.sh` re-checks the patches; `./build.sh` builds the binaries the `run-*.sh` benchmarks compare. |
+| [../.github/workflows/kubehz-upstream-sync.yml](../.github/workflows/kubehz-upstream-sync.yml) | the weekly upstream sync: a PR with the merge of the newest upstream release, or an issue with the label `ci-red:upstream-sync` (MERGE-GUIDE.md, "The weekly sync job"). |
 
 ## Why this fork exists
 
