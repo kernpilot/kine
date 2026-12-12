@@ -36,7 +36,9 @@
 # Other:  an error (git, a bad tag, a tag that main has already).
 #
 # Environment:
-#   BASE_REF     the branch to merge into (default: origin/main)
+#   BASE_REF     the branch to merge into, as a full ref (default:
+#                refs/remotes/origin/main; a full ref, so that a tag or a
+#                branch with a similar name cannot shadow it)
 #   UPSTREAM     the upstream repository URL (default: k3s-io/kine)
 #   SYNC_REPORT  a file. The script adds a markdown summary to it (the
 #                workflow puts it into the issue or the pull request).
@@ -73,7 +75,10 @@ on_exit() {
 }
 trap on_exit EXIT
 
-BASE_REF="${BASE_REF:-origin/main}"
+BASE_REF="${BASE_REF:-refs/remotes/origin/main}"
+# The name of the branch, for the report.
+BASE_NAME="${BASE_REF#refs/remotes/}"
+BASE_NAME="${BASE_NAME#origin/}"
 UPSTREAM="${UPSTREAM:-https://github.com/k3s-io/kine.git}"
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM"
 git fetch --quiet upstream "refs/tags/${NEW_TAG}:refs/tags/${NEW_TAG}"
@@ -119,7 +124,7 @@ if ! git -c rerere.enabled=false merge --quiet --no-ff --no-edit -F "$msg" "refs
   git merge --abort
   echo "CONFLICT: the merge of ${NEW_TAG} into ${BASE_REF} conflicts in:" >&2
   printf '  %s\n' "${conflicted[@]}" >&2
-  report "The merge of upstream \`${NEW_TAG}\` (\`${TAG_SHA:0:12}\`) into \`${BASE_REF#origin/}\` has a conflict in these files:" "" \
+  report "The merge of upstream \`${NEW_TAG}\` (\`${TAG_SHA:0:12}\`) into \`${BASE_NAME}\` has a conflict in these files:" "" \
     "${lines[@]}" "" \
     "Resolve it by hand. Follow kubehz/MERGE-GUIDE.md (\"Rules for resolving a conflict here\"):" "" \
     "1. \`git fetch origin && git fetch upstream --tags\`" \
@@ -153,7 +158,7 @@ if [[ ${#failed[@]} -eq 0 && "$TEST" == true ]]; then
 fi
 
 if [[ ${#failed[@]} -gt 0 ]]; then
-  report "The merge of upstream \`${NEW_TAG}\` into \`${BASE_REF#origin/}\` has no conflict, but a check failed. Nothing was pushed." "" \
+  report "The merge of upstream \`${NEW_TAG}\` into \`${BASE_NAME}\` has no conflict, but a check failed. Nothing was pushed." "" \
     "$(printf -- '- %s\n' "${failed[@]}")" "" \
     "Do the merge by hand (kubehz/MERGE-GUIDE.md), and find the cause on that branch: \`kubehz/sync-upstream.sh ${NEW_TAG}\` makes the same merge and runs the same checks."
   exit 3
@@ -162,7 +167,7 @@ fi
 STAGE="done"
 tested="the tests were not run (--no-test)"
 [[ "$TEST" != true ]] || tested="the run: steps of the unit-tests job of unit.yml passed on the merged tree"
-report "kubehz/sync-upstream.sh merged upstream \`${NEW_TAG}\` (\`${TAG_SHA:0:12}\`) into \`${BASE_REF#origin/}\` on branch \`${BRANCH}\`." "" \
+report "kubehz/sync-upstream.sh merged upstream \`${NEW_TAG}\` (\`${TAG_SHA:0:12}\`) into \`${BASE_NAME}\` on branch \`${BRANCH}\`." "" \
   "- The merge has no conflict." \
   "- The KUBEHZ-PATCH markers and the files of the fork are the same as on main." \
   "- ${tested^}." \

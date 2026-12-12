@@ -204,6 +204,9 @@ reset_api() { : >"$WORK/requests.jsonl"; scenario "${1:-}"; rm -rf "$WORK/rt/iss
 short() { tail -n "${2:-3}" <<<"$1" | tr '\n' ' '; }
 
 # --- state: Read the sync state ---------------------------------------------
+# Upstream has a tag named origin/main (on v1.0.1). The state job fetches all
+# upstream tags; the full ref keeps the tag from shadowing the base.
+git -C "$WORK/up" tag origin/main 'v1.0.1^{commit}'
 reset_api
 checkout "$WORK/c0"
 step "Read the sync state" "$WORK/c0"
@@ -217,6 +220,10 @@ step "Read the sync state" "$WORK/c0" INPUT_TAG=v1.0.5-rc.1
 if [[ $rc -ne 0 && "$OUT" == *"not a vX.Y.Z tag"* ]]; then pass "state: an rc tag is refused"; else fail "state rc tag: rc=$rc $(short "$OUT")"; fi
 step "Read the sync state" "$WORK/c0" INPUT_TAG=v9.9.9
 if [[ $rc -ne 0 && "$OUT" == *"upstream has no tag v9.9.9"* ]]; then pass "state: an unknown tag is refused"; else fail "state unknown: rc=$rc $(short "$OUT")"; fi
+if [[ "$(git -C "$WORK/c0" rev-parse -q --verify refs/tags/origin/main)" == "$(git -C "$WORK/up" rev-parse 'v1.0.1^{commit}')" ]]; then
+  pass "state: the upstream tag origin/main was fetched and did not shadow the base (main pinned above)"
+else fail "state: the tag origin/main was not fetched; the shadow case did not run"; fi
+git -C "$WORK/up" tag -d origin/main >/dev/null
 
 # --- state: Check for an open sync PR ---------------------------------------
 ago() { date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ; }
@@ -288,6 +295,9 @@ else fail "checks: rc=$(output rc) report=$(tr '\n' ' ' <"$WORK/rt/sync/report.m
 # --- test: a clean sync, and the bundle -----------------------------------------
 reset_api
 checkout "$WORK/c4"
+# A local tag named origin/main (on v1.0.1) must not shadow the base of the
+# merge: with it, a short name would say that main has v1.0.1 already.
+git -C "$WORK/c4" fetch -q "$WORK/up" 'refs/tags/v1.0.1:refs/tags/origin/main'
 step "Merge and test" "$WORK/c4" TAG=v1.0.1 MAIN_SHA="$MAIN0"
 main_sha="$MAIN0"
 parents=$(git -C "$WORK/c4" log -1 --format=%P HEAD)
@@ -316,6 +326,8 @@ verify() {
   step "Verify the merge" "$1" TAG="${TAG_V:-v1.0.1}" HEAD_SHA="$2" MAIN_SHA="${3:-$main_sha}"
 }
 fresh "$WORK/p4"
+# The same tag on the runner of the publish job: the check reads the full ref.
+git -C "$WORK/p4" fetch -q "$WORK/up" 'refs/tags/v1.0.1:refs/tags/origin/main'
 verify "$WORK/p4" "$head"
 if [[ $rc -eq 0 && "$(git -C "$WORK/p4" rev-parse refs/kubehz-sync/tested)" == "$head" && -z "$(itext publish)" &&
   "$OUT" == *"verify-sync: OK"* ]]; then
@@ -419,7 +431,7 @@ sidemerge=$(git -C "$WORK/evil" rev-parse HEAD)
 bad_bundle refs/heads/sync/v1.0.1 "$sidemerge" "^$MAIN0" "^$tag1"
 fresh "$WORK/p8"
 verify "$WORK/p8" "$sidemerge" "$side"
-if [[ $rc -eq 1 && "$OUT" == *"is not a commit of origin/main"* ]]; then
+if [[ $rc -eq 1 && "$OUT" == *"is not a commit of refs/remotes/origin/main"* ]]; then
   pass "verify: a first parent that is not on main fails"
 else fail "verify first parent: rc=$rc $(short "$OUT" 5)"; fi
 
@@ -517,7 +529,7 @@ checkout "$WORK/c6"
 reset_api
 step "Merge and test" "$WORK/c6" TAG=v1.0.3 MAIN_SHA="$MAIN0"
 if [[ "$(output rc)" == 3 && "$(git -C "$WORK/c6" rev-parse 'HEAD^1')" == "$MAIN0" &&
-  "$(git -C "$WORK/c6" rev-parse origin/main)" == "$MAIN0" ]]; then
+  "$(git -C "$WORK/c6" rev-parse refs/remotes/origin/main)" == "$MAIN0" ]]; then
   pass "test: the merge goes into the pinned base, not into the newer main"
 else fail "test pinned: rc=$(output rc) p1=$(git -C "$WORK/c6" rev-parse 'HEAD^1' 2>&1) $(short "$OUT" 5)"; fi
 

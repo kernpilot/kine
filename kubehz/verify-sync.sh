@@ -35,7 +35,9 @@
 # Exit 0: all checks pass. Exit 1: a check failed, or an error. The script
 #         prints the reason.
 # Environment:
-#   BASE_REF  the branch of the merge (default: origin/main)
+#   BASE_REF  the branch of the merge, as a full ref (default:
+#             refs/remotes/origin/main; a full ref, so that a tag or a
+#             branch with a similar name cannot shadow it)
 #   UPSTREAM  the upstream repository URL (default: k3s-io/kine)
 set -euo pipefail
 
@@ -63,7 +65,7 @@ base_commit="${4:-}"
 [[ "$want" =~ ^[0-9a-f]{40}$ ]] || fail "the commit of the test job is not a full commit id: '${want}'"
 [[ "$base_commit" =~ ^[0-9a-f]{40}$ ]] || fail "the base commit is not a full commit id: '${base_commit}'"
 cd "$(git rev-parse --show-toplevel)"
-BASE_REF="${BASE_REF:-origin/main}"
+BASE_REF="${BASE_REF:-refs/remotes/origin/main}"
 UPSTREAM="${UPSTREAM:-https://github.com/k3s-io/kine.git}"
 git rev-parse -q --verify "${BASE_REF}^{commit}" >/dev/null || fail "no ${BASE_REF}; fetch it first"
 
