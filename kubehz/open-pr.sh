@@ -12,10 +12,21 @@
 #         "open <url>", and writes the number to PR_NUMBER_FILE when that is
 #         set.
 # Exit 1: an API call failed. The script prints the HTTP status and the API
-#         message as a workflow error annotation (`::error::`). GitHub
-#         refuses a pull request from GITHUB_TOKEN with 403 while the setting
-#         "Allow GitHub Actions to create and approve pull requests" is off.
+#         message as a workflow error annotation (`::error::`), escaped as
+#         in open-issue.sh. GitHub refuses a pull request from GITHUB_TOKEN
+#         with 403 while the setting "Allow GitHub Actions to create and
+#         approve pull requests" is off.
 set -euo pipefail
+
+# esc <text>: the text for the message of a workflow command (%, CR and LF
+# escaped), so a message from the API cannot start another command.
+esc() {
+  local s="$1"
+  s="${s//'%'/%25}"
+  s="${s//$'\r'/%0D}"
+  s="${s//$'\n'/%0A}"
+  printf '%s' "$s"
+}
 
 head="${1:?open-pr: give the head branch}"
 base="${2:?open-pr: give the base branch}"
@@ -46,7 +57,7 @@ expect() {
   local why
   why=$(jq -r '[.message?, (.errors? // [] | .[] | .message? // empty)] | map(select(. != null)) | join("; ")' "$tmp/out" 2>/dev/null || true)
   [[ -n "$why" ]] || why=$(cat "$tmp/err" "$tmp/out" 2>/dev/null | head -c 300 | tr '\n' ' ')
-  echo "::error title=open-pr::cannot $3: HTTP $1, want $2. ${why}" >&2
+  echo "::error title=open-pr::$(esc "cannot $3: HTTP $1, want $2. ${why}")" >&2
   exit 1
 }
 uri() { jq -rn --arg v "$1" '$v | @uri'; }

@@ -5,9 +5,11 @@
 #   kubehz/sync-upstream.sh v0.17.9             # makes sync/v0.17.9: main + the merge of the tag
 #   kubehz/sync-upstream.sh --no-test v0.17.9   # the merge and the checks, no Go
 #
-# The kubehz-upstream-sync workflow runs it each week with the newest
-# upstream release tag. When it exits 0, the workflow pushes sync/<tag> and
-# opens a pull request into main.
+# The test job of the kubehz-upstream-sync workflow runs it each week with
+# the newest upstream release tag. The tests run upstream code, so that job
+# has no write token. When the script exits 0, the job keeps the merge
+# commit as a git bundle. The publish job checks it (kubehz/verify-sync.sh),
+# then pushes sync/<tag> and opens a pull request into main.
 #
 # Checks after a clean merge:
 #   markers  the marker lines of the patches (KUBEHZ-PATCH <id> BEGIN and

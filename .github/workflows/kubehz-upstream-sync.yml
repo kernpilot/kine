@@ -3,48 +3,68 @@
 # It runs each week, and by hand (workflow_dispatch: an explicit tag, and a
 # dry run that pushes nothing).
 #
-# A run, in order:
-# 1. It reads the state: the newest upstream release tag vX.Y.Z (the target),
-#    and the newest one that main has merged (the base). When a sync PR
-#    landed since the last run, it moves upstream-master to the base
-#    (MERGE-GUIDE.md, step 6).
-# 2. When a sync PR (a branch sync/v*) is open, the run makes no new one. A
-#    sync PR that is open for STUCK_DAYS days or more is a stuck sync.
-# 3. Else, when main does not have the target, kubehz/sync-upstream.sh makes
+# The jobs:
+# 1. state: reads the newest upstream release tag vX.Y.Z (the target), the
+#    newest one that main has merged (the base), and the open sync PRs. When
+#    a sync PR (a branch sync/v*) is open, the run makes no new one. A sync
+#    PR that is open for STUCK_DAYS days or more is a stuck sync.
+# 2. upstream-master: when a sync PR landed since the last run, it moves
+#    upstream-master to the base (MERGE-GUIDE.md, step 6), as a fast-forward.
+# 3. test: when main does not have the target, kubehz/sync-upstream.sh makes
 #    sync/<tag> = main + a merge of the tag. It checks the KUBEHZ-PATCH
 #    markers and the files of the fork, and runs the run: steps of the
-#    unit-tests job of unit.yml on the merged tree. The PostgreSQL service
-#    below is the one of unit.yml, at its newer major.
-# 4. A merge with no conflict that passes the checks and the tests: the job
-#    pushes sync/<tag> and opens a PR into main. A merge into main is a
-#    publish, so the PR waits for a person. It lands as a merge commit, never
-#    as a squash.
-# 5. A conflict, a failed check or test, a refused push or PR, a stuck sync
-#    PR, and an error or a cancel in any step: an issue AND a failed job.
+#    unit-tests job of unit.yml on the merged tree. The PostgreSQL service is
+#    the one of unit.yml, at its newer major. The job keeps the merge commit
+#    as a git bundle (an artifact).
+# 4. publish: on a new runner, kubehz/verify-sync.sh checks the bundle. Then
+#    the job pushes sync/<tag> and opens a PR into main. A merge into main is
+#    a publish, so the PR waits for a person. It lands as a merge commit,
+#    never as a squash.
+# 5. report: a conflict, a failed check, test or verification, a refused push
+#    or PR, a stuck sync PR, and an error or a cancel in any job: a comment on
+#    the issue of this workflow (a new issue when there is none), and a failed
+#    run.
 #
-# Issues: kubehz/open-issue.sh comments on an open issue with the same title
-# instead of a new issue each week. Each issue gets the label
-# ci-red:upstream-sync (ISSUE_LABEL; the helper makes the label when it is
-# missing), because the issue watch of the kubehz ops agent matches the labels
-# ci-red:<name>. A dry run gives no label and starts each title with
-# "[dry run]". The repository must have issues on. While they are off, the
-# issue call fails: then the failed run on main is the signal (the ops agent
-# also watches the failed runs on the default branch), and the job summary
-# has the report.
+# Upstream code runs in the test job only: the tests execute the code of the
+# merged tree. So the test job has the permission contents: read, no secret
+# and no write token, and setup-go saves no cache there (a cache from that
+# job could reach the jobs of other workflows). A job with a write token runs
+# no file of the merged tree. The publish job does not check the merge out:
+# it fetches the commit from the bundle and checks with git objects only that
+# the commit is the one that the test job reported, that its parents are a
+# commit of main and the upstream tag (read again from upstream), that its
+# tree is the tree of `git merge-tree` of the two parents, and that the files
+# of the fork did not change. Only then does a step get the write token. A
+# failed check opens an issue, and nothing is pushed.
 #
-# The token: the checkout keeps no credentials, and only the steps that call
-# the API or push get GH_TOKEN. That is the secret UPSTREAM_SYNC_TOKEN when it
-# is set (a token with contents, pull requests, issues and workflows write on
-# this repository), else GITHUB_TOKEN. GITHUB_TOKEN has three limits here:
-# GitHub refuses a push of commits that change a file under .github/workflows
-# (upstream's commits do that), it refuses a PR while the setting "Allow
-# GitHub Actions to create and approve pull requests" is off, and a PR that
-# GITHUB_TOKEN opens starts no workflow. Each refusal opens an issue with the
-# step to do by hand. Dispatch inputs reach the shell through env:, never
-# through ${{ }} in a run: block.
+# Issues: the report job keeps one open issue for this workflow, with the
+# title "upstream-sync: the weekly sync needs a hand", and comments on it in
+# each run that needs a hand. kubehz/open-issue.sh uses an open issue only
+# when github-actions[bot] opened it, the first line of its body is the
+# marker ISSUE_MARKER, and it has the label ci-red:upstream-sync
+# (ISSUE_LABEL; the helper makes the label when it is missing). A maintainer
+# watches this label. A dry run gives no label, another marker, and a title
+# that starts with "[dry run]". The repository must have issues on. While they
+# are off, the issue call fails: then the failed run on main is the signal,
+# and the job summaries have the report.
 #
-# Actions are pinned by commit SHA, the same pins as unit.yml; the trailing
-# comment is the tag of the SHA (GitHub API, 2026-12-10).
+# Tokens: the workflow gives no permission, each job states its own. The
+# checkouts keep no credentials. The report job opens and comments on the
+# issue with GITHUB_TOKEN, so the author is github-actions[bot]. The two
+# pushes and the PR use the secret UPSTREAM_SYNC_TOKEN when it is set, else
+# GITHUB_TOKEN. The permissions: of a job limit GITHUB_TOKEN only; they do
+# not limit a personal access token (PAT). So UPSTREAM_SYNC_TOKEN must be a
+# fine-grained PAT for this one repository, with the permissions Contents and
+# Pull requests (write) only. GitHub refuses a push of commits that change a
+# file under .github/workflows (upstream's commits do that) from a token
+# without the Workflows permission: GITHUB_TOKEN never has it. GitHub refuses
+# a PR from GITHUB_TOKEN while the setting "Allow GitHub Actions to create and
+# approve pull requests" is off, and a PR that GITHUB_TOKEN opens starts no
+# workflow. Each refusal opens an issue with the step to do by hand. Dispatch
+# inputs reach the shell through env:, never through ${{ }} in a run: block.
+#
+# Actions are pinned by commit SHA, the same pins as unit.yml and pr.yml; the
+# trailing comment is the tag of the SHA (GitHub API, 2026-12-12).
 name: kubehz-upstream-sync
 on:
   schedule:
@@ -56,44 +76,38 @@ on:
         required: false
         default: ""
       dry_run:
-        description: "merge and test, but push nothing and open no PR (issue titles start with [dry run], no label)"
+        description: "merge, test and verify, but push nothing and open no PR (the issue title starts with [dry run], no label)"
         type: boolean
         required: false
         default: false
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
 # One sync at a time: a second run waits, so two runs never push one branch.
 concurrency:
   group: kubehz-upstream-sync
   cancel-in-progress: false
+env:
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  PREFIX: ${{ github.event.inputs.dry_run == 'true' && '[dry run] ' || '' }}
+  ISSUE_LABEL: ${{ github.event.inputs.dry_run != 'true' && 'ci-red:upstream-sync' || '' }}
+  ISSUE_MARKER: ${{ github.event.inputs.dry_run == 'true' && '<!-- kubehz-upstream-sync:dry-run -->' || '<!-- kubehz-upstream-sync -->' }}
+  STUCK_DAYS: "14"
 jobs:
-  sync:
+  state:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:18.4
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      PREFIX: ${{ github.event.inputs.dry_run == 'true' && '[dry run] ' || '' }}
-      ISSUE_LABEL: ${{ github.event.inputs.dry_run != 'true' && 'ci-red:upstream-sync' || '' }}
-      STUCK_DAYS: "14"
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      base: ${{ steps.state.outputs.base }}
+      base_sha: ${{ steps.state.outputs.base_sha }}
+      target: ${{ steps.state.outputs.target }}
+      skip: ${{ steps.state.outputs.skip }}
+      move_upstream_master: ${{ steps.state.outputs.move_upstream_master }}
+      open: ${{ steps.open.outputs.open }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with: { fetch-depth: 0, persist-credentials: false }
-      - name: Keep the helpers
-        run: cp kubehz/open-issue.sh kubehz/open-pr.sh "$RUNNER_TEMP/"
       - name: Read the sync state
         id: state
         env:
@@ -141,44 +155,11 @@ jobs:
               echo "::warning title=upstream-sync::upstream-master (${um:0:12}) is not an ancestor of ${base}; the job does not move it"
             fi
           fi
-      - name: Move upstream-master to the base
-        id: move
-        if: steps.state.outputs.move_upstream_master == 'true' && github.event.inputs.dry_run != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
-          BASE: ${{ steps.state.outputs.base }}
-          BASE_SHA: ${{ steps.state.outputs.base_sha }}
-        run: |
-          # The checkout keeps no credentials: the token reaches git here only,
-          # as the header that actions/checkout would set. No force: the push
-          # is a fast-forward or nothing.
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          echo "::add-mask::${auth}"
-          pushed=true
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            push origin "${BASE_SHA}:refs/heads/upstream-master" > "$RUNNER_TEMP/push.log" 2>&1 || pushed=false
-          cat "$RUNNER_TEMP/push.log"
-          if [ "$pushed" = true ]; then
-            echo "moved upstream-master to ${BASE} (${BASE_SHA:0:12})"
-            exit 0
-          fi
-          body="$RUNNER_TEMP/body.md"
-          # shellcheck disable=SC2016 # the backticks are markdown code spans
-          {
-            printf 'main has upstream %s, so upstream-master must move to it (kubehz/MERGE-GUIDE.md, step 6: benchmarks/build.sh builds the stock binary from it). GitHub refused the push.\n\n' "$BASE"
-            printf 'If the log says "workflows permission": GITHUB_TOKEN cannot push commits that change files under .github/workflows. Push by hand:\n\n'
-            printf '```\ngit push origin %s\n```\n\n' "'${BASE}^{commit}:refs/heads/upstream-master'"
-            printf '```\n%s\n```\n\nRun: %s\n' "$(tail -n 20 "$RUNNER_TEMP/push.log")" "$RUN_URL"
-          } > "$body"
-          "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: move upstream-master to ${BASE}" "$body" "$ISSUE_LABEL"
-          echo "issued=true" >> "$GITHUB_OUTPUT"
-          echo "::error title=upstream-sync::GitHub refused the move of upstream-master to ${BASE}; an issue says what to do"
-          exit 1
       - name: Check for an open sync PR
         id: open
         if: steps.state.outputs.skip != 'true'
         env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.state.outputs.target }}
         run: |
           code=$(curl -sS -o "$RUNNER_TEMP/pulls.json" -w '%{http_code}' \
@@ -191,7 +172,9 @@ jobs:
           pr=$(jq -c --arg repo "$GITHUB_REPOSITORY" \
             '[.[] | select(.head.repo.full_name == $repo and (.head.ref | startswith("sync/v")))] | sort_by(.created_at) | .[0] // empty' \
             "$RUNNER_TEMP/pulls.json")
-          body="$RUNNER_TEMP/body.md"
+          # The text for the issue; the report job posts it.
+          mkdir -p "$RUNNER_TEMP/issue"
+          issue="$RUNNER_TEMP/issue/state.md"
           if [ -n "$pr" ]; then
             number=$(jq -r '.number' <<<"$pr")
             head=$(jq -r '.head.ref' <<<"$pr")
@@ -203,94 +186,269 @@ jobs:
               exit 0
             fi
             {
+              printf '### The sync PR #%s waits for a merge\n\n' "$number"
               printf 'The sync PR #%s (%s) is open for %s days. A merge into main is a publish, so it waits for a person.\n\n' "$number" "$head" "$age"
               printf 'Merge it as a merge commit, never as a squash, or close it and delete its branch. While it is open, this job makes no new sync. The newest upstream release tag is %s.\n\n' "$TAG"
-              printf 'PR: %s\nRun: %s\n' "$url" "$RUN_URL"
-            } > "$body"
-            "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: the sync PR #${number} waits for a merge" "$body" "$ISSUE_LABEL"
-            echo "issued=true" >> "$GITHUB_OUTPUT"
-            echo "::error title=upstream-sync::the sync PR #${number} is open for ${age} days; an issue says what to do"
+              printf 'PR: %s\n' "$url"
+            } > "$issue"
+            echo "::error title=upstream-sync::the sync PR #${number} is open for ${age} days; the issue says what to do"
             exit 1
           fi
           # No open sync PR, but the branch of the target exists: a person
           # closed its PR, or an earlier run pushed it and could not open it.
           if git rev-parse -q --verify "refs/remotes/origin/sync/${TAG}" >/dev/null; then
             {
+              printf '### The branch sync/%s has no pull request\n\n' "$TAG"
               printf 'The branch sync/%s exists, but no pull request from it into main is open. A person closed it, or an earlier run pushed the branch and GitHub refused the pull request.\n\n' "$TAG"
-              printf 'Open the pull request from sync/%s into main, or delete the branch: then the next run merges %s again.\n\nRun: %s\n' "$TAG" "$TAG" "$RUN_URL"
-            } > "$body"
-            "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: the sync of ${TAG} needs a hand" "$body" "$ISSUE_LABEL"
-            echo "issued=true" >> "$GITHUB_OUTPUT"
-            echo "::error title=upstream-sync::sync/${TAG} exists without an open pull request; an issue says what to do"
+              printf 'Open the pull request from sync/%s into main, or delete the branch: then the next run merges %s again.\n' "$TAG" "$TAG"
+            } > "$issue"
+            echo "::error title=upstream-sync::sync/${TAG} exists without an open pull request; the issue says what to do"
             exit 1
           fi
+      - name: Keep the issue text
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: issue-state
+          path: ${{ runner.temp }}/issue/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  upstream-master:
+    needs: state
+    if: needs.state.outputs.move_upstream_master == 'true' && github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A write token, and no upstream code: the job pushes a commit of main.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Move upstream-master to the base
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          BASE: ${{ needs.state.outputs.base }}
+          BASE_SHA: ${{ needs.state.outputs.base_sha }}
+        run: |
+          # The checkout keeps no credentials. The token reaches git only here,
+          # as the header that actions/checkout would set, through the
+          # environment of this one git command (not its command line). No
+          # force: the push is a fast-forward or nothing.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::${auth}"
+          pushed=true
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git push origin "${BASE_SHA}:refs/heads/upstream-master" > "$RUNNER_TEMP/push.log" 2>&1 || pushed=false
+          cat "$RUNNER_TEMP/push.log"
+          if [ "$pushed" = true ]; then
+            echo "moved upstream-master to ${BASE} (${BASE_SHA:0:12})"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/issue"
+          # shellcheck disable=SC2016 # the backticks are markdown code spans
+          {
+            printf '### Move upstream-master to %s\n\n' "$BASE"
+            printf 'main has upstream %s, so upstream-master must move to it (kubehz/MERGE-GUIDE.md, step 6: benchmarks/build.sh builds the stock binary from it). GitHub refused the push.\n\n' "$BASE"
+            printf 'If the log says "workflows permission": the token cannot push commits that change files under .github/workflows. Push by hand:\n\n'
+            printf '```\ngit push origin %s\n```\n\n' "'${BASE}^{commit}:refs/heads/upstream-master'"
+            printf '```\n%s\n```\n' "$(tail -n 20 "$RUNNER_TEMP/push.log")"
+          } > "$RUNNER_TEMP/issue/upstream-master.md"
+          echo "::error title=upstream-sync::GitHub refused the move of upstream-master to ${BASE}; the issue says what to do"
+          exit 1
+      - name: Keep the issue text
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: issue-upstream-master
+          path: ${{ runner.temp }}/issue/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test:
+    needs: state
+    if: needs.state.outputs.skip != 'true' && needs.state.outputs.open != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # This job runs upstream code: read only, no secret, no write token.
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18.4
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    outputs:
+      rc: ${{ steps.apply.outputs.rc }}
+      main_sha: ${{ steps.apply.outputs.main_sha }}
+      head: ${{ steps.bundle.outputs.head }}
+    env:
+      TAG: ${{ needs.state.outputs.target }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        if: steps.state.outputs.skip != 'true' && steps.open.outputs.open != 'true'
         with:
           go-version-file: go.mod
+          # The tests run upstream code: this job saves no cache.
+          cache: false
       - name: Merge and test
         id: apply
-        if: steps.state.outputs.skip != 'true' && steps.open.outputs.open != 'true'
         # Leaves time for the steps that report: the job has 60 minutes.
         timeout-minutes: 40
         env:
-          TAG: ${{ steps.state.outputs.target }}
           KINE_TEST_PGSQL_DSN: postgres://postgres:postgres@localhost:5432/kine_kubehz_test?sslmode=disable
         run: |
-          git config user.name kubehz-bot
-          git config user.email bot@kubehz.cloud
-          report="$RUNNER_TEMP/sync-report.md"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          mkdir -p "$RUNNER_TEMP/sync"
+          report="$RUNNER_TEMP/sync/report.md"
           : > "$report"
+          echo "main_sha=$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
           # setup-go sets GOTOOLCHAIN=local. The merged go.mod can need a newer
           # Go than the one of main, so the sync may download it.
           set +e; GOTOOLCHAIN=auto SYNC_REPORT="$report" kubehz/sync-upstream.sh "$TAG"; rc=$?; set -e
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
-          echo "report=$report" >> "$GITHUB_OUTPUT"
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
           echo "sync-upstream.sh exit: $rc"
+      - name: Bundle the merge
+        id: bundle
+        if: steps.apply.outputs.rc == '0'
+        env:
+          MAIN_SHA: ${{ steps.apply.outputs.main_sha }}
+        run: |
+          head=$(git rev-parse "refs/heads/sync/${TAG}")
+          tag_sha=$(git rev-parse "refs/tags/${TAG}^{commit}")
+          # Only the new objects: the publish job has main, and it fetches the
+          # tag from upstream.
+          git bundle create "$RUNNER_TEMP/sync/sync.bundle" "refs/heads/sync/${TAG}" "^${MAIN_SHA}" "^${tag_sha}"
+          echo "head=${head}" >> "$GITHUB_OUTPUT"
+          echo "the bundle has the merge commit ${head}"
+      - name: Write the issue text for a sync that needs a hand
+        if: steps.apply.outputs.rc != '' && steps.apply.outputs.rc != '0'
+        env:
+          RC: ${{ steps.apply.outputs.rc }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/issue"
+          {
+            printf '### The sync of %s needs a hand\n\n' "$TAG"
+            case "$RC" in
+              2) printf 'The merge of upstream %s into main has a conflict (sync-upstream.sh exit 2). Nothing was pushed.\n\n' "$TAG" ;;
+              3) printf 'The merge of upstream %s into main has no conflict, but a check or a test failed (sync-upstream.sh exit 3). Nothing was pushed.\n\n' "$TAG" ;;
+              *) printf 'sync-upstream.sh failed (exit %s). Nothing was pushed.\n\n' "$RC" ;;
+            esac
+            cat "$RUNNER_TEMP/sync/report.md"
+          } > "$RUNNER_TEMP/issue/test.md"
+          echo "::error title=upstream-sync::the merge of ${TAG} into main needs a hand (sync-upstream.sh exit ${RC}); the issue has the details"
+          exit 1
+      - name: Keep the merge
+        if: steps.bundle.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sync
+          path: |
+            ${{ runner.temp }}/sync/sync.bundle
+            ${{ runner.temp }}/sync/report.md
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the issue text
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: issue-test
+          path: ${{ runner.temp }}/issue/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    needs: [state, test]
+    if: needs.test.outputs.rc == '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The write token comes after the check of the merge. No step here checks
+    # out the merged tree or runs a file of it.
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      TAG: ${{ needs.state.outputs.target }}
+      BASE: ${{ needs.state.outputs.base }}
+      HEAD_SHA: ${{ needs.test.outputs.head }}
+      MAIN_SHA: ${{ needs.test.outputs.main_sha }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Get the merge
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: sync
+          path: ${{ runner.temp }}/sync
+      - name: Verify the merge
+        run: |
+          set +e
+          kubehz/verify-sync.sh "$TAG" "$RUNNER_TEMP/sync/sync.bundle" "$HEAD_SHA" "$MAIN_SHA" > "$RUNNER_TEMP/verify.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/verify.log"
+          if [ "$rc" = 0 ]; then exit 0; fi
+          mkdir -p "$RUNNER_TEMP/issue"
+          {
+            printf '### The check of the merge of %s failed\n\n' "$TAG"
+            printf 'kubehz/verify-sync.sh did not accept the merge commit of the test job (exit %s). The job pushed nothing and opened no pull request. The commit must be the merge of a commit of main and the upstream tag, with no other change.\n\n' "$rc"
+            printf '```\n%s\n```\n' "$(tail -n 30 "$RUNNER_TEMP/verify.log")"
+          } > "$RUNNER_TEMP/issue/publish.md"
+          echo "::error title=upstream-sync::the check of the merge of ${TAG} failed; nothing was pushed"
+          exit 1
       - name: Push the branch and open the PR
         id: push
-        if: steps.apply.outputs.rc == '0'
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
           SYNC_TOKEN_SET: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
-          TAG: ${{ steps.state.outputs.target }}
-          BASE: ${{ steps.state.outputs.base }}
-          REPORT: ${{ steps.apply.outputs.report }}
           DRY_RUN: ${{ github.event.inputs.dry_run == 'true' }}
         run: |
           branch="sync/${TAG}"
-          head=$(git rev-parse HEAD)
-          tag_sha=$(git rev-parse "refs/tags/${TAG}^{commit}")
+          # The second parent of the checked merge is the commit of the tag.
+          tag_sha=$(git rev-parse "${HEAD_SHA}^2")
           if [ "$DRY_RUN" = true ]; then
-            echo "dry run: ${branch} (${head:0:12}) is ready; nothing was pushed" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "dry run: ${branch} (${HEAD_SHA:0:12}) passed the check; nothing was pushed" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          body="$RUNNER_TEMP/body.md"
+          mkdir -p "$RUNNER_TEMP/issue"
+          issue="$RUNNER_TEMP/issue/publish.md"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::${auth}"
           # No pipe here: the default shell has no pipefail, and a pipe into
           # tee would hide a refused push.
           pushed=true
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            push origin "${head}:refs/heads/${branch}" > "$RUNNER_TEMP/push.log" 2>&1 || pushed=false
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git push origin "${HEAD_SHA}:refs/heads/${branch}" > "$RUNNER_TEMP/push.log" 2>&1 || pushed=false
           cat "$RUNNER_TEMP/push.log"
           # shellcheck disable=SC2016 # the backticks are markdown code spans
           if [ "$pushed" != true ]; then
             {
-              printf 'The merge of upstream %s into main has no conflict and passed the checks and the tests, but GitHub refused the push of %s.\n\n' "$TAG" "$branch"
-              printf 'If the log says "workflows permission": GITHUB_TOKEN cannot push commits that change files under .github/workflows. Set the secret UPSTREAM_SYNC_TOKEN, or run `kubehz/sync-upstream.sh %s` on a workstation, push %s and open the pull request into main by hand.\n\n' "$TAG" "$branch"
-              printf '```\n%s\n```\n\nRun: %s\n' "$(tail -n 20 "$RUNNER_TEMP/push.log")" "$RUN_URL"
-            } > "$body"
-            "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: the sync of ${TAG} needs a hand" "$body" "$ISSUE_LABEL"
-            echo "issued=true" >> "$GITHUB_OUTPUT"
-            echo "::error title=upstream-sync::GitHub refused the push of ${branch}; an issue says what to do"
+              printf '### The push of %s was refused\n\n' "$branch"
+              printf 'The merge of upstream %s into main has no conflict and passed the checks, the tests and the check of the merge commit, but GitHub refused the push of %s.\n\n' "$TAG" "$branch"
+              printf 'If the log says "workflows permission": the token cannot push commits that change files under .github/workflows. Run `kubehz/sync-upstream.sh %s` on a workstation, push %s and open the pull request into main by hand.\n\n' "$TAG" "$branch"
+              printf '```\n%s\n```\n' "$(tail -n 20 "$RUNNER_TEMP/push.log")"
+            } > "$issue"
+            echo "::error title=upstream-sync::GitHub refused the push of ${branch}; the issue says what to do"
             exit 1
           fi
+          body="$RUNNER_TEMP/body.md"
           # shellcheck disable=SC2016 # the backticks are markdown code spans
           {
-            cat "$REPORT"
-            printf '\nThis pull request merges upstream `%s` (`%s`) into main. The base of main is `%s`. Upstream changes: https://github.com/k3s-io/kine/compare/%s...%s\n\n' "$TAG" "${tag_sha:0:12}" "$BASE" "$BASE" "$TAG"
+            cat "$RUNNER_TEMP/sync/report.md"
+            printf '\nThe test job wrote the report above. The publish job checked the merge commit with kubehz/verify-sync.sh: it is the merge of main and upstream `%s`, with no other change.\n\n' "$TAG"
+            printf 'This pull request merges upstream `%s` (`%s`) into main. The base of main is `%s`. Upstream changes: https://github.com/k3s-io/kine/compare/%s...%s\n\n' "$TAG" "${tag_sha:0:12}" "$BASE" "$BASE" "$TAG"
             printf 'A merge into main is a publish. Before the merge (kubehz/MERGE-GUIDE.md):\n\n'
             printf '1. Read the upstream changes, and look for a change to the code around each KUBEHZ-PATCH marker. A merge with no conflict can still break the intent of a patch.\n'
             printf '2. Run `benchmarks/verify-patches.sh` (rule 5). The job did not run it.\n'
@@ -306,60 +464,73 @@ jobs:
             printf '\nRun: %s\n' "$RUN_URL"
           } > "$body"
           # shellcheck disable=SC2016 # the backticks are markdown code spans
-          if ! PR_NUMBER_FILE="$RUNNER_TEMP/pr-number" "$RUNNER_TEMP/open-pr.sh" "$branch" main \
+          if ! PR_NUMBER_FILE="$RUNNER_TEMP/pr-number" kubehz/open-pr.sh "$branch" main \
             "Sync with upstream ${TAG} (${tag_sha:0:7}) as a merge" "$body" 2> "$RUNNER_TEMP/pr.err"; then
             cat "$RUNNER_TEMP/pr.err"
             {
-              printf 'The job pushed %s (main + a merge of upstream %s with no conflict; the checks and the tests passed), but GitHub refused the pull request.\n\n' "$branch" "$TAG"
+              printf '### The pull request from %s was refused\n\n' "$branch"
+              printf 'The job pushed %s (main + a merge of upstream %s with no conflict; the checks, the tests and the check of the merge commit passed), but GitHub refused the pull request.\n\n' "$branch" "$TAG"
               printf 'Open the pull request from %s into main by hand. If GitHub said "not permitted to create or approve pull requests": GITHUB_TOKEN cannot open pull requests while the setting "Allow GitHub Actions to create and approve pull requests" is off. Set the secret UPSTREAM_SYNC_TOKEN, or turn the setting on.\n\n' "$branch"
-              printf '```\n%s\n```\n\nRun: %s\n' "$(cat "$RUNNER_TEMP/pr.err")" "$RUN_URL"
-            } > "$body"
-            "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: the sync of ${TAG} needs a hand" "$body" "$ISSUE_LABEL"
-            echo "issued=true" >> "$GITHUB_OUTPUT"
-            echo "::error title=upstream-sync::GitHub refused the pull request from ${branch}; an issue says what to do"
+              printf '```\n%s\n```\n' "$(cat "$RUNNER_TEMP/pr.err")"
+            } > "$issue"
+            echo "::error title=upstream-sync::GitHub refused the pull request from ${branch}; the issue says what to do"
             exit 1
           fi
           echo "pr=$(cat "$RUNNER_TEMP/pr-number")" >> "$GITHUB_OUTPUT"
-      - name: Open the issue for a sync that needs a hand
-        id: report
-        if: steps.apply.outputs.rc != '' && steps.apply.outputs.rc != '0'
+      - name: Keep the issue text
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: issue-publish
+          path: ${{ runner.temp }}/issue/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Each job above writes the text for the issue when it needs a hand. This
+  # job posts the texts, and a line for each job that failed or was
+  # cancelled without a text (an error, a timeout, a cancel).
+  report:
+    needs: [state, upstream-master, test, publish]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with: { persist-credentials: false }
+      - name: Get the issue texts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: issue-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/issue
+      - name: Open or update the issue
         env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
-          TAG: ${{ steps.state.outputs.target }}
-          REPORT: ${{ steps.apply.outputs.report }}
-          RC: ${{ steps.apply.outputs.rc }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.state.outputs.target }}
+          RESULTS: >-
+            state=${{ needs.state.result }}
+            upstream-master=${{ needs.upstream-master.result }}
+            test=${{ needs.test.result }}
+            publish=${{ needs.publish.result }}
         run: |
           body="$RUNNER_TEMP/body.md"
-          {
-            case "$RC" in
-              2) printf 'The merge of upstream %s into main has a conflict (sync-upstream.sh exit 2). Nothing was pushed.\n\n' "$TAG" ;;
-              3) printf 'The merge of upstream %s into main has no conflict, but a check or a test failed (sync-upstream.sh exit 3). Nothing was pushed.\n\n' "$TAG" ;;
-              *) printf 'sync-upstream.sh failed (exit %s). Nothing was pushed.\n\n' "$RC" ;;
-            esac
-            cat "$REPORT"
-            printf '\nRun: %s\n' "$RUN_URL"
-          } > "$body"
-          "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: the sync of ${TAG} needs a hand" "$body" "$ISSUE_LABEL"
-          echo "issued=true" >> "$GITHUB_OUTPUT"
-          echo "::error title=upstream-sync::the merge of ${TAG} into main needs a hand (sync-upstream.sh exit ${RC}); an issue has the details"
-          exit 1
-      # Each step above that opened an issue sets issued=true. This step covers
-      # every other failure, a cancel and a timeout.
-      - name: Open the issue for a failed step
-        if: >-
-          (failure() || cancelled()) &&
-          steps.move.outputs.issued != 'true' &&
-          steps.open.outputs.issued != 'true' &&
-          steps.push.outputs.issued != 'true' &&
-          steps.report.outputs.issued != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
-          TAG: ${{ steps.state.outputs.target }}
-        run: |
-          if [ ! -x "$RUNNER_TEMP/open-issue.sh" ]; then
-            echo "::error title=upstream-sync::a step failed before the issue helper was in place; no issue opened"
-            exit 1
+          : > "$body"
+          for pair in $RESULTS; do
+            job="${pair%%=*}"
+            result="${pair#*=}"
+            if [ -s "$RUNNER_TEMP/issue/${job}.md" ]; then
+              cat "$RUNNER_TEMP/issue/${job}.md" >> "$body"
+              printf '\n' >> "$body"
+            elif [ "$result" = failure ] || [ "$result" = cancelled ]; then
+              printf '### The job %s ended with the result: %s\n\nThe run log says why.\n\n' "$job" "$result" >> "$body"
+            fi
+          done
+          if [ ! -s "$body" ]; then
+            echo "no job needs a hand"
+            exit 0
           fi
-          body="$RUNNER_TEMP/body.md"
-          printf 'A step of the kubehz-upstream-sync job failed or was cancelled (target tag: %s). Read the run: %s\n' "${TAG:-unknown}" "$RUN_URL" > "$body"
-          "$RUNNER_TEMP/open-issue.sh" "${PREFIX}upstream-sync: the job failed" "$body" "$ISSUE_LABEL"
+          printf 'Target tag: %s\nRun: %s\n' "${TAG:-unknown}" "$RUN_URL" >> "$body"
+          kubehz/open-issue.sh "${PREFIX}upstream-sync: the weekly sync needs a hand" "$body" "$ISSUE_LABEL"
