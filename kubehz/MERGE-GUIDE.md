@@ -68,13 +68,16 @@ above when they need no person, and step 6 after a sync PR landed:
   `main`. Then `kubehz/run-unit-steps.sh` runs the `run:` steps of the
   `unit-tests` job of `unit.yml` on the merged tree, against PostgreSQL 18.
   You can run the same script on a workstation; set `KINE_TEST_PGSQL_DSN`
-  first. The tests run upstream code, so this job has read access only and
-  no secret. It keeps the merge commit as a git bundle.
+  first. The tests run upstream code, so this job has read access only, no
+  secret and no access to the Actions cache. It merges into the commit of
+  `main` that the first job of the run pinned, and keeps the merge commit as
+  a git bundle.
 - The `publish` job, on a new runner: `kubehz/verify-sync.sh` checks the
   bundle with git objects only. The commit must be the one that the test
-  job reported, its parents a commit of `main` and the upstream tag, and its
-  tree the tree of `git merge-tree` of the two parents, with the files of
-  the fork unchanged. Then the job pushes `sync/<tag>` and opens a PR into
+  job reported, its parents the pinned commit of `main` (not an older one)
+  and the upstream tag, and its tree the tree of `git merge-tree` of the two
+  parents, with the files of the fork unchanged. Only the steps after that
+  check get the token. Then the job pushes `sync/<tag>` and opens a PR into
   `main`. The PR waits for a person: do steps 3 to 5 on it (read the
   upstream changes around each marker, run `benchmarks/verify-patches.sh`,
   add the CHANGELOG entry and the new "Current base" here, merge as a merge

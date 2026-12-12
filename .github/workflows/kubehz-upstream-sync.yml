@@ -27,15 +27,25 @@
 #
 # Upstream code runs in the test job only: the tests execute the code of the
 # merged tree. So the test job has the permission contents: read, no secret
-# and no write token, and setup-go saves no cache there (a cache from that
-# job could reach the jobs of other workflows). A job with a write token runs
-# no file of the merged tree. The publish job does not check the merge out:
-# it fetches the commit from the bundle and checks with git objects only that
-# the commit is the one that the test job reported, that its parents are a
-# commit of main and the upstream tag (read again from upstream), that its
-# tree is the tree of `git merge-tree` of the two parents, and that the files
-# of the fork did not change. Only then does a step get the write token. A
-# failed check opens an issue, and nothing is pushed.
+# and no write token. No job has access to the Actions cache (cache-mode:
+# none for the workflow, and again for the test job): a cache from the test
+# job could reach the jobs of other workflows. The bundle artifact is the
+# only hand-off from the test job, and the publish job checks it.
+#
+# The state job, which runs no upstream code, pins the base of the run: the
+# commit of main that it reads (the output main_sha). The test job merges
+# into that commit, and the publish job takes it from the state job, never
+# from the test job. A job with a write token runs no file of the merged
+# tree. The publish job does not check the merge out: it fetches the commit
+# from the bundle and checks with git objects only that the commit is the one
+# that the test job reported, that its first parent is the pinned base itself
+# and its second parent the commit of the upstream tag (read again from
+# upstream), that its tree is the tree of `git merge-tree` of the two
+# parents, and that the files of the fork did not change. The token is in
+# the env of the steps after that check only, never in the env of the job. A
+# failed check opens an issue, and nothing is pushed. The diagnostics of the
+# check name paths from upstream: kubehz/verify-sync.sh escapes them as
+# kubehz/open-issue.sh does, so they cannot start a workflow command.
 #
 # Issues: the report job keeps one open issue for this workflow, with the
 # title "upstream-sync: the weekly sync needs a hand", and comments on it in
@@ -81,6 +91,9 @@ on:
         required: false
         default: false
 permissions: {}
+# No job reads or writes the Actions cache (see the top). actionlint 1.7.12
+# does not know this key yet: .github/actionlint.yaml ignores that message.
+cache-mode: none
 # One sync at a time: a second run waits, so two runs never push one branch.
 concurrency:
   group: kubehz-upstream-sync
@@ -101,6 +114,7 @@ jobs:
     outputs:
       base: ${{ steps.state.outputs.base }}
       base_sha: ${{ steps.state.outputs.base_sha }}
+      main_sha: ${{ steps.state.outputs.main_sha }}
       target: ${{ steps.state.outputs.target }}
       skip: ${{ steps.state.outputs.skip }}
       move_upstream_master: ${{ steps.state.outputs.move_upstream_master }}
@@ -133,10 +147,14 @@ jobs:
             echo "::error title=upstream-sync::upstream has no tag ${tag}"; exit 1
           fi
           base_sha=$(git rev-parse "refs/tags/${base}^{commit}")
-          echo "base=${base} target=${tag}"
+          # The base of the run: the test job merges into this commit, and the
+          # publish job requires it as the first parent of the merge.
+          main_sha=$(git rev-parse origin/main)
+          echo "base=${base} target=${tag} main=${main_sha}"
           {
             echo "base=${base}"
             echo "base_sha=${base_sha}"
+            echo "main_sha=${main_sha}"
             echo "target=${tag}"
           } >> "$GITHUB_OUTPUT"
           if git merge-base --is-ancestor "refs/tags/${tag}" origin/main 2>/dev/null; then
@@ -271,9 +289,11 @@ jobs:
     if: needs.state.outputs.skip != 'true' && needs.state.outputs.open != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # This job runs upstream code: read only, no secret, no write token.
+    # This job runs upstream code: read only, no secret, no write token, no
+    # cache.
     permissions:
       contents: read
+    cache-mode: none
     services:
       postgres:
         image: postgres:18.4
@@ -288,10 +308,10 @@ jobs:
           --health-retries 10
     outputs:
       rc: ${{ steps.apply.outputs.rc }}
-      main_sha: ${{ steps.apply.outputs.main_sha }}
       head: ${{ steps.bundle.outputs.head }}
     env:
       TAG: ${{ needs.state.outputs.target }}
+      MAIN_SHA: ${{ needs.state.outputs.main_sha }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with: { fetch-depth: 0, persist-credentials: false }
@@ -312,7 +332,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sync"
           report="$RUNNER_TEMP/sync/report.md"
           : > "$report"
-          echo "main_sha=$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
+          # Merge into the base that the state job pinned, also when main
+          # moved since then: the publish job requires it as the first parent.
+          git cat-file -e "${MAIN_SHA}^{commit}"
+          git update-ref refs/remotes/origin/main "$MAIN_SHA"
           # setup-go sets GOTOOLCHAIN=local. The merged go.mod can need a newer
           # Go than the one of main, so the sync may download it.
           set +e; GOTOOLCHAIN=auto SYNC_REPORT="$report" kubehz/sync-upstream.sh "$TAG"; rc=$?; set -e
@@ -322,8 +345,6 @@ jobs:
       - name: Bundle the merge
         id: bundle
         if: steps.apply.outputs.rc == '0'
-        env:
-          MAIN_SHA: ${{ steps.apply.outputs.main_sha }}
         run: |
           head=$(git rev-parse "refs/heads/sync/${TAG}")
           tag_sha=$(git rev-parse "refs/tags/${TAG}^{commit}")
@@ -382,7 +403,8 @@ jobs:
       TAG: ${{ needs.state.outputs.target }}
       BASE: ${{ needs.state.outputs.base }}
       HEAD_SHA: ${{ needs.test.outputs.head }}
-      MAIN_SHA: ${{ needs.test.outputs.main_sha }}
+      # The base from the state job, not from the test job.
+      MAIN_SHA: ${{ needs.state.outputs.main_sha }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with: { fetch-depth: 0, persist-credentials: false }

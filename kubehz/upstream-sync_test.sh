@@ -208,8 +208,8 @@ reset_api
 checkout "$WORK/c0"
 step "Read the sync state" "$WORK/c0"
 if [[ $rc -eq 0 && "$(output base)" == v1.0.0 && "$(output target)" == v1.0.4 && -z "$(output skip)" &&
-  -z "$(output move_upstream_master)" ]]; then
-  pass "state: base v1.0.0, target v1.0.4 (the rc tag and the fork tag do not count), upstream-master in place"
+  -z "$(output move_upstream_master)" && "$(output main_sha)" == "$MAIN0" ]]; then
+  pass "state: base v1.0.0, target v1.0.4 (the rc tag and the fork tag do not count), upstream-master in place, main pinned"
 else fail "state: rc=$rc outputs=[$(tr '\n' ' ' <<<"$OUTPUTS")] $(short "$OUT")"; fi
 step "Read the sync state" "$WORK/c0" INPUT_TAG=v1.0.1
 if [[ $rc -eq 0 && "$(output target)" == v1.0.1 ]]; then pass "state: a dispatch tag is the target"; else fail "state input: rc=$rc $(short "$OUT")"; fi
@@ -257,11 +257,10 @@ git -C "$WORK/origin.git" update-ref -d refs/heads/sync/v1.0.4
 # --- test: a conflict ---------------------------------------------------------
 reset_api
 checkout "$WORK/c1"
-step "Merge and test" "$WORK/c1" TAG=v1.0.2
+step "Merge and test" "$WORK/c1" TAG=v1.0.2 MAIN_SHA="$MAIN0"
 apply_rc=$(output rc)
-if [[ "$apply_rc" == 2 && -z "$(git -C "$WORK/c1" diff --name-only HEAD)" && ! -e "$WORK/c1/.git/MERGE_HEAD" &&
-  "$(output main_sha)" == "$MAIN0" ]]; then
-  pass "conflict: exit 2, the merge is stopped, the tree is clean, the main commit is an output"
+if [[ "$apply_rc" == 2 && -z "$(git -C "$WORK/c1" diff --name-only HEAD)" && ! -e "$WORK/c1/.git/MERGE_HEAD" ]]; then
+  pass "conflict: exit 2, the merge is stopped, the tree is clean"
 else fail "conflict: rc=$apply_rc $(short "$OUT" 5)"; fi
 step "Write the issue text for a sync that needs a hand" "$WORK/c1" TAG=v1.0.2 RC="$apply_rc"
 if [[ $rc -eq 1 && "$(itext test)" == *"has a conflict (sync-upstream.sh exit 2)"* &&
@@ -272,7 +271,7 @@ else fail "conflict text: rc=$rc text=[$(itext test | head -n 8 | tr '\n' ' ')]"
 # --- test: a failed unit.yml step ----------------------------------------------
 reset_api
 checkout "$WORK/c2"
-step "Merge and test" "$WORK/c2" TAG=v1.0.3
+step "Merge and test" "$WORK/c2" TAG=v1.0.3 MAIN_SHA="$MAIN0"
 if [[ "$(output rc)" == 3 ]] && grep -q 'the unit.yml step failed: fake unit' "$WORK/rt/sync/report.md"; then
   pass "test failure: exit 3, the report names the failed unit.yml step"
 else fail "test failure: rc=$(output rc) $(short "$OUT" 5)"; fi
@@ -280,7 +279,7 @@ else fail "test failure: rc=$(output rc) $(short "$OUT" 5)"; fi
 # --- test: the checks -----------------------------------------------------------
 reset_api
 checkout "$WORK/c3"
-step "Merge and test" "$WORK/c3" TAG=v1.0.4
+step "Merge and test" "$WORK/c3" TAG=v1.0.4 MAIN_SHA="$MAIN0"
 if [[ "$(output rc)" == 3 ]] && grep -q 'KUBEHZ-PATCH markers differ' "$WORK/rt/sync/report.md" &&
   grep -qF '`pkg/kubehz_new.go`' "$WORK/rt/sync/report.md"; then
   pass "checks: a new marker and a new kubehz_ file from upstream fail both checks (exit 3)"
@@ -289,11 +288,11 @@ else fail "checks: rc=$(output rc) report=$(tr '\n' ' ' <"$WORK/rt/sync/report.m
 # --- test: a clean sync, and the bundle -----------------------------------------
 reset_api
 checkout "$WORK/c4"
-step "Merge and test" "$WORK/c4" TAG=v1.0.1
-main_sha=$(output main_sha)
+step "Merge and test" "$WORK/c4" TAG=v1.0.1 MAIN_SHA="$MAIN0"
+main_sha="$MAIN0"
 parents=$(git -C "$WORK/c4" log -1 --format=%P HEAD)
 if [[ "$(output rc)" == 0 && "$(git -C "$WORK/c4" symbolic-ref --short HEAD)" == sync/v1.0.1 &&
-  "$parents" == "$MAIN0 $(git -C "$WORK/up" rev-parse 'v1.0.1^{commit}')" && "$main_sha" == "$MAIN0" ]]; then
+  "$parents" == "$MAIN0 $(git -C "$WORK/up" rev-parse 'v1.0.1^{commit}')" ]]; then
   pass "clean: exit 0, sync/v1.0.1 is a merge commit of main and the tag"
 else fail "clean: rc=$(output rc) parents=$parents $(short "$OUT" 5)"; fi
 if grep -q 'The run: steps of the unit-tests job of unit.yml passed' "$WORK/rt/sync/report.md"; then
@@ -447,6 +446,44 @@ if [[ $rc -eq 1 && "$OUT" == *"changes files of the fork: pkg/kubehz_new.go"* ]]
   pass "verify: a merge that changes the files of the fork fails"
 else fail "verify fork files: rc=$rc $(short "$OUT" 5)"; fi
 
+# A path from upstream with an LF and a workflow command in its name: the
+# diagnostics escape it, so no line starts a command, in the log or the
+# issue text.
+git -C "$WORK/evil" checkout -q -B evil "$head"
+printf 'x\n' >"$WORK/evil/"$'evil\n::warning::injected 100%'
+git -C "$WORK/evil" add -A
+git -C "$WORK/evil" commit -q --amend --no-edit
+inj=$(git -C "$WORK/evil" rev-parse HEAD)
+bad_bundle refs/heads/sync/v1.0.1 "$inj" "^$MAIN0" "^$tag1"
+fresh "$WORK/p12"
+verify "$WORK/p12" "$inj"
+if [[ $rc -eq 1 && "$(grep -c '^::warning' <<<"$OUT")" -eq 0 && "$OUT" == *"evil%0A::warning::injected 100%25"* &&
+  "$(grep -c '^::' "$WORK/rt/issue/publish.md")" -eq 0 && "$(itext publish)" == *"evil%0A::warning::injected"* ]]; then
+  pass "verify: a path with an LF and a command is escaped in the log and the issue text"
+else fail "verify escape: rc=$rc $(grep -n '::' <<<"$OUT" | head -n 5 | tr '\n' ' ')"; fi
+
+# The same in a failure message: upstream tag v1.0.6 adds such a path under
+# kubehz/, so the clean merge fails the check of the files of the fork. (The
+# tag goes away after the case: it is not a release for the other cases.)
+git -C "$WORK/up" checkout -q -b r6 v1.0.0
+mkdir -p "$WORK/up/kubehz"
+printf 'x\n' >"$WORK/up/kubehz/"$'fork\n::warning::injected'
+git -C "$WORK/up" add -A
+git -C "$WORK/up" commit -q -m "upstream: a path in kubehz/"
+git -C "$WORK/up" tag v1.0.6
+git -C "$WORK/evil" fetch -q "$WORK/up" 'refs/tags/v1.0.6:refs/tags/v1.0.6'
+git -C "$WORK/evil" checkout -q -B sync/v1.0.6 "$MAIN0"
+git -C "$WORK/evil" merge -q --no-ff --no-edit v1.0.6
+inj6=$(git -C "$WORK/evil" rev-parse HEAD)
+bad_bundle refs/heads/sync/v1.0.6 "$inj6" "^$MAIN0" "^$(git -C "$WORK/up" rev-parse 'v1.0.6^{commit}')"
+fresh "$WORK/p14"
+TAG_V=v1.0.6 verify "$WORK/p14" "$inj6"
+if [[ $rc -eq 1 && "$(grep -c '^::warning' <<<"$OUT")" -eq 0 && "$OUT" == *"files of the fork: kubehz/fork%0A::warning::injected"* &&
+  "$(grep -c '^::' "$WORK/rt/issue/publish.md")" -eq 0 ]]; then
+  pass "verify: a path with an LF and a command in a failure message is escaped"
+else fail "verify escape fail(): rc=$rc $(grep -n '::' <<<"$OUT" | head -n 5 | tr '\n' ' ')"; fi
+git -C "$WORK/up" tag -d v1.0.6 >/dev/null
+
 # A broken bundle.
 printf 'not a bundle\n' >"$WORK/rt/sync/sync.bundle"
 fresh "$WORK/p11"
@@ -463,6 +500,27 @@ if [[ $rc -eq 0 && "$(output base)" == v1.0.1 && "$(output move_upstream_master)
   pass "state: after the sync landed, the base is v1.0.1 and upstream-master must move"
 else fail "state after the sync: rc=$rc outputs=[$(tr '\n' ' ' <<<"$OUTPUTS")]"; fi
 base_sha=$(output base_sha)
+MAIN1=$(output main_sha)
+
+# main moved (it has the sync of v1.0.1 now). A merge into the older main
+# commit misses that change: the check refuses it, although the old commit
+# is a commit of main, because the first parent must be the pinned base.
+cp "$WORK/good.bundle" "$WORK/rt/sync/sync.bundle"
+fresh "$WORK/p13"
+verify "$WORK/p13" "$head" "$MAIN1"
+if [[ $MAIN1 != "$MAIN0" && $rc -eq 1 && "$OUT" == *"the first parent is ${MAIN0}, but the base of this run is ${MAIN1}"* ]]; then
+  pass "verify: a merge into an older commit of main fails (the first parent must be the pinned base)"
+else fail "verify stale base: rc=$rc main1=$MAIN1 $(short "$OUT" 5)"; fi
+# The test job merges into the pinned base, also when main moved after the
+# state job read it.
+checkout "$WORK/c6"
+reset_api
+step "Merge and test" "$WORK/c6" TAG=v1.0.3 MAIN_SHA="$MAIN0"
+if [[ "$(output rc)" == 3 && "$(git -C "$WORK/c6" rev-parse 'HEAD^1')" == "$MAIN0" &&
+  "$(git -C "$WORK/c6" rev-parse origin/main)" == "$MAIN0" ]]; then
+  pass "test: the merge goes into the pinned base, not into the newer main"
+else fail "test pinned: rc=$(output rc) p1=$(git -C "$WORK/c6" rev-parse 'HEAD^1' 2>&1) $(short "$OUT" 5)"; fi
+
 step "Read the sync state" "$WORK/c5" INPUT_TAG=v1.0.1
 if [[ $rc -eq 0 && "$(output skip)" == true ]]; then pass "state: a tag that main has is skipped"; else fail "state skip: rc=$rc"; fi
 fresh "$WORK/m5"
@@ -542,6 +600,12 @@ dump = yaml.safe_dump(test)
 for word in ("secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN"):
     if word in dump:
         errors.append(f"{word} in the test job")
+if wf.get("cache-mode") != "none" or test.get("cache-mode") != "none":
+    errors.append("the workflow or the test job has access to the Actions cache")
+if "main_sha" in (test.get("outputs") or {}):
+    errors.append("the test job reports the base; the state job pins it")
+if test.get("env", {}).get("MAIN_SHA") != "${{ needs.state.outputs.main_sha }}":
+    errors.append("the test job does not merge into the base of the state job")
 setup = [s for s in test["steps"] if str(s.get("uses", "")).startswith("actions/setup-go@")]
 if len(setup) != 1 or setup[0].get("with", {}).get("cache") is not False:
     errors.append("setup-go in the test job saves a cache")
@@ -568,6 +632,11 @@ names = [s.get("name") for s in pub["steps"]]
 verify = names.index("Verify the merge")
 if "kubehz/verify-sync.sh" not in pub["steps"][verify]["run"]:
     errors.append("the check step does not run kubehz/verify-sync.sh")
+if pub.get("env", {}).get("MAIN_SHA") != "${{ needs.state.outputs.main_sha }}":
+    errors.append("the check does not take the base from the state job")
+for word in ("secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN"):
+    if word in yaml.safe_dump(pub.get("env") or {}):
+        errors.append(f"{word} in the env of the publish job")
 first_token = min(i for i, s in enumerate(pub["steps"]) if "GH_TOKEN" in (s.get("env") or {}))
 if first_token < verify:
     errors.append("a step with the token comes before the check of the merge")

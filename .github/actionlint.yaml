@@ -1,0 +1,8 @@
+# actionlint configuration. actionlint 1.7.12 (the newest release) does not
+# know the key cache-mode, which GitHub Actions accepts for a workflow and a
+# job (values read, write, write-only, none). Only that one message is
+# ignored, and only in the workflow that uses the key.
+paths:
+  .github/workflows/kubehz-upstream-sync.yml:
+    ignore:
+      - 'unexpected key "cache-mode" for "(workflow|job)" section'
